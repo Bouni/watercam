@@ -245,6 +245,23 @@ class DrumTemplates:
 # --------------------------------------------------------------------------- #
 # Meter
 # --------------------------------------------------------------------------- #
+# Frames are accepted directly only if the change fits max_flow over at most
+# this many seconds since the last good frame. Without the cap, a few seconds
+# of unreadable frames widen the window until a dial misread by one digit
+# (+10 L on x0.01) looks plausible. Larger jumps go through the re-sync.
+MAX_GAP = 5.0
+# Rejected frames in a row, all agreeing within RESYNC_AGREE m³, before the
+# tracked value follows the dials anyway.
+RESYNC_FRAMES = 30
+RESYNC_AGREE = 0.001
+# The published value never goes down (Home Assistant treats the totals as
+# total_increasing). If the tracked value falls behind it, e.g. after an
+# earlier misread was corrected, the published value is held until the meter
+# catches up, unless it is more than this far behind (then something else is
+# wrong and the tracked value is published as is).
+MAX_HOLD = 0.15
+
+
 class Meter:
     def __init__(self, name, cfg, config_dir, data_dir):
         self.name = name
@@ -267,6 +284,7 @@ class Meter:
         self.templates = DrumTemplates(os.path.join(data_dir, f"{name}_drums.npz"))
         self.history = []  # (time, value) for flow rate
         self.rejects = 0
+        self.reject_frac = None  # fraction the rejected frames agree on
         self.flow_lpm = 0.0
         self.mismatch_run = 0
 
@@ -276,6 +294,9 @@ class Meter:
             self.cfg["initial_value"] = int(integer)
         else:
             self.state["integer"] = int(integer)
+            # a manual correction may go down: do not hold the old value
+            self.state.pop("published", None)
+            self.history = []
             self._save_state()
 
     def _save_state(self):
@@ -319,7 +340,8 @@ class Meter:
             self.state = {"integer": int(init), "fraction": frac, "time": now}
         else:
             gap = now - self.state["time"]
-            max_change = self.cfg.get("max_flow", 5.0) * gap / 3600
+            max_flow = self.cfg.get("max_flow", 5.0)
+            max_change = max_flow * min(gap, MAX_GAP) / 3600
             # litres expected from the current flow, to choose between candidates
             expected = max(0.0, self.flow_lpm) / 60 * gap / 1000
             best = None
@@ -332,23 +354,30 @@ class Meter:
                 cost = score_c + 0.5 * abs(change_c - expected) * 1000  # 0.5 per litre off
                 if best is None or cost < best[0]:
                     best = (cost, frac_c, score_c, dropped_c, wrap_c, change_c)
-            if best is None and max_change < 0.5:
+            resync = False
+            if best is None and max_flow * gap / 3600 < 0.5:
                 # one bad frame must not move the value; but if the dials keep
                 # agreeing on a different value, follow them
-                self.rejects += 1
                 frac, disagreement, dropped = cands[0]
+                same = self.reject_frac is not None and abs(
+                    (frac - self.reject_frac + 0.5) % 1 - 0.5) <= RESYNC_AGREE
+                self.rejects = self.rejects + 1 if same else 1
+                self.reject_frac = frac
                 dd = frac - self.state["fraction"]
                 change = dd + (1 if dd < -0.5 else -1 if dd > 0.5 else 0)
-                if self.rejects < 30:
+                if self.rejects < RESYNC_FRAMES:
                     return {"ok": False, "reason": f"implausible change {change * 1000:+.1f} L", **a}
-                log.warning("%s: re-synchronised fraction after %d rejected frames", self.name, self.rejects)
+                log.warning("%s: re-synchronised fraction after %d rejected frames (%+.1f L)",
+                            self.name, self.rejects, change * 1000)
                 wrap = 1 if dd < -0.5 else -1 if dd > 0.5 else 0
+                resync = True
             elif best is None:
                 log.warning("%s: %.0fs without reading, whole m³ may be off (drum check will tell)",
                             self.name, gap)
                 frac, disagreement, dropped = cands[0]
                 dd = frac - self.state["fraction"]
                 wrap = 1 if dd < -0.5 else -1 if dd > 0.5 else 0
+                resync = True
             else:
                 _, frac, disagreement, dropped, wrap, change = best
                 if dropped == len(self.dials) - 1 and abs(change) < 0.001 or change < 0:
@@ -356,13 +385,28 @@ class Meter:
                     # tiny negative changes are needle jitter: keep the old value
                     frac, wrap = self.state["fraction"], 0
             self.rejects = 0
+            self.reject_frac = None
             self.state["integer"] += wrap
             self.state["fraction"] = frac
             self.state["time"] = now
-        self._save_state()
+            if resync:
+                # the jump says nothing about the flow: start the flow window afresh
+                self.history = []
 
         integer = self.state["integer"]
-        value = integer + frac
+        tracked = integer + frac
+        published = self.state.get("published")
+        value = tracked
+        if published is not None and tracked < published:
+            if published - tracked <= MAX_HOLD:
+                value = published
+            else:
+                log.warning("%s: tracked value %.4f is %.0f L behind the published %.4f, publishing it anyway",
+                            self.name, tracked, (published - tracked) * 1000, published)
+                self.history = []
+        self.state["published"] = value
+        self._save_state()
+
         n_drums = len(self.drums["x"])
         digits = [int(c) for c in f"{integer:0{n_drums}d}"[-n_drums:]]
         # drums only show clean digits away from the roll-over
@@ -377,6 +421,7 @@ class Meter:
         self.history = [(t, v) for t, v in self.history if now - t <= 60]
         t0, v0 = self.history[0]
         flow = (value - v0) / (now - t0) * 60000 if now - t0 >= 5 else 0.0  # L/min
+        flow = max(0.0, flow)  # the published value never goes down; avoid -0.0
         self.flow_lpm = flow
 
         return {"ok": True, "value": value, "flow_lpm": flow, "disagreement": disagreement, "dropped": dropped,
