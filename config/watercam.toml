@@ -12,6 +12,7 @@ username = "watercam"
 base_topic = "watercam"
 discovery_prefix = "homeassistant"
 publish_interval = 5          # seconds between state messages per meter
+ui_url = "https://watercam.bouni.de/"   # link on the device page in Home Assistant
 
 [meters.main]
 title = "Main water meter"
