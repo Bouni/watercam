@@ -1,14 +1,14 @@
 #
-# watercam-main.yaml -- ESP32-CAM (AI-Thinker) looking at the water meter
+# watercam-house.yaml -- ESP32-CAM (AI-Thinker) looking at the water meter
 #
-# Snapshots for watermeter.py:  http://watercam-main.local:8080/
+# Snapshots for watermeter.py:  http://watercam-house.local:8080/
 # (one JPEG per request). For a second meter copy this file and change
 # the substitutions.
 #
 
 substitutions:
-  name: watercam-main
-  friendly_name: Watercam main
+  name: watercam-house
+  friendly_name: Watercam house
   # WS2812B LEDs that light the meter (data pin, count, brightness 0-100 %)
   led_pin: GPIO12
   led_count: "4"

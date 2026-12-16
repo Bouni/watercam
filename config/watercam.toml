@@ -16,7 +16,7 @@ ui_url = "https://watercam.bouni.de/"   # link on the device page in Home Assist
 
 [meters.main]
 title = "Main water meter"
-# IP instead of watercam-main.local: the ESP32's mDNS answers are unreliable.
+# IP instead of watercam-house.local: the ESP32's mDNS answers are unreliable.
 # Reserve this address for the camera in the DHCP server.
 url = "http://192.168.88.61:8080/"
 reference = "refs/main.png"

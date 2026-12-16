@@ -86,7 +86,7 @@ python -m watercam setup main --rotate -30.5    # grab a new reference image (dr
 
 ## ESPHome
 
-`esphome/watercam-main.yaml` is the camera firmware (AI-Thinker ESP32-CAM,
+`esphome/watercam-house.yaml` is the camera firmware (AI-Thinker ESP32-CAM,
 1024×768, WS2812B ring on GPIO12 as light). Keep only one client on the camera:
 an open live stream slows snapshots down to seconds.
 
