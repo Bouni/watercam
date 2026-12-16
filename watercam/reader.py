@@ -119,8 +119,17 @@ def needle_value(roi):
     _, vec = np.linalg.eigh(np.cov(P.T))
     axis, side = vec[:, 1], vec[:, 0]
     t, w = P @ axis, np.abs(P @ side)
-    # the tip is the narrow end of the wedge
-    if w[t < np.percentile(t, 20)].mean() < w[t > np.percentile(t, 80)].mean():
+    # The tip is the end that reaches farther from the pivot (the ROI centre).
+    # This holds even when a reflection washes out the tail and the visible
+    # part loses its wedge shape. Only if both ends reach about equally far
+    # fall back to the shape: the tip is the narrow end of the wedge.
+    r = roi.shape[0] / 2
+    tp = (P + centre - (r, r)) @ axis  # along the axis, measured from the pivot
+    fwd, back = np.percentile(tp, 98), -np.percentile(tp, 2)
+    if abs(fwd - back) > 0.15 * r:
+        if back > fwd:
+            axis = -axis
+    elif w[t < np.percentile(t, 20)].mean() < w[t > np.percentile(t, 80)].mean():
         axis = -axis
     ang = math.degrees(math.atan2(axis[0], -axis[1])) % 360
     return ang / 36.0, area, (float(centre[0]), float(centre[1]))
