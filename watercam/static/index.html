@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>watercam</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #171e26; --line: #26313d; --text: #e6edf3; --muted: #8b98a5;
+    --ok: #3fb950; --warn: #d29922; --bad: #f85149; --accent: #4aa3ff;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f4f6f8; --panel: #ffffff; --line: #dde3ea; --text: #1b2733; --muted: #5d6b79; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  main { padding: 20px; display: grid; gap: 20px; max-width: 1300px; margin: 0 auto; }
+  .meter { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 20px; }
+  @media (max-width: 900px) { .meter { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); } .bad .dot { background: var(--bad); }
+  .imgwrap { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 4/3; }
+  .imgwrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .imgwrap .stamp { position: absolute; left: 8px; bottom: 8px; font-size: 12px; background: rgba(0,0,0,.6); color: #fff; padding: 2px 8px; border-radius: 4px; }
+  .toggle { display: flex; gap: 6px; margin-bottom: 10px; }
+  .toggle button { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+  .toggle button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .value { font-variant-numeric: tabular-nums; font-size: 52px; font-weight: 700; letter-spacing: -.01em; line-height: 1.1; }
+  .value .dec { color: var(--accent); }
+  .value .unit { font-size: 22px; color: var(--muted); font-weight: 500; margin-left: 6px; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
+  .kpi { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .l { font-size: 12px; color: var(--muted); }
+  .kpi .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi .v small { font-size: 13px; color: var(--muted); font-weight: 500; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  td { padding: 5px 0; border-bottom: 1px solid var(--line); }
+  td:last-child { text-align: right; }
+  tr:last-child td { border-bottom: 0; }
+  .dials { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .dial { text-align: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px 4px; }
+  .dial .n { font-size: 12px; color: var(--muted); }
+  .dial .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .dial.dropped { opacity: .45; }
+  .drums { display: flex; gap: 6px; margin-top: 10px; }
+  .drum { flex: 1; text-align: center; border-radius: 6px; padding: 6px 0; font-weight: 700; font-size: 20px; border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .drum.good { border-color: var(--ok); } .drum.badd { border-color: var(--bad); color: var(--bad); }
+  .chart svg { width: 100%; height: 120px; display: block; }
+  .chart .axis { font-size: 10px; fill: var(--muted); }
+  .err { color: var(--bad); font-size: 13px; margin-top: 8px; word-break: break-word; }
+  .stack { display: grid; gap: 20px; align-content: start; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>watercam</h1>
+  <span class="spacer"></span>
+  <span id="mqtt" class="pill"><span class="dot"></span><span>MQTT</span></span>
+  <span id="conn" class="pill"><span class="dot"></span><span>UI</span></span>
+</header>
+<main id="meters"></main>
+
+<template id="tpl">
+  <section class="meter">
+    <div class="stack">
+      <div class="panel">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+          <h2 style="margin:0" data-k="title"></h2>
+          <span class="spacer" style="flex:1"></span>
+          <span class="pill" data-k="cam"><span class="dot"></span><span></span></span>
+          <span class="pill" data-k="read"><span class="dot"></span><span></span></span>
+        </div>
+        <div class="toggle">
+          <button data-img="image.jpg" class="on">Analysed</button>
+          <button data-img="raw.jpg">Camera</button>
+        </div>
+        <div class="imgwrap"><img alt="last camera image" data-k="img"><span class="stamp" data-k="stamp"></span></div>
+      </div>
+      <div class="panel chart">
+        <h2>Consumption per hour, last 24 h (litres)</h2>
+        <svg data-k="chart" viewBox="0 0 600 120" preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="panel">
+        <h2>Meter reading</h2>
+        <div class="value" data-k="value">–</div>
+        <div class="sub" data-k="valuesub"></div>
+        <div class="kpis">
+          <div class="kpi"><div class="l">Flow</div><div class="v" data-k="flow">–</div></div>
+          <div class="kpi"><div class="l">Today</div><div class="v" data-k="today">–</div></div>
+          <div class="kpi"><div class="l">Last hour</div><div class="v" data-k="hour">–</div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Dials &amp; drums</h2>
+        <div class="dials" data-k="dials"></div>
+        <div class="drums" data-k="drums"></div>
+        <div class="sub" data-k="drumsub"></div>
+      </div>
+      <div class="panel">
+        <h2>Statistics</h2>
+        <table data-k="stats"></table>
+        <div class="err" data-k="err"></div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script>
+const $meters = document.getElementById('meters');
+const views = {};
+let lastOk = 0;
+
+function el(view, k) { return view.querySelector(`[data-k="${k}"]`); }
+function pill(p, cls, text) { p.className = 'pill ' + cls; p.lastElementChild.textContent = text; }
+function ago(s) {
+  if (s == null) return '–';
+  if (s < 2) return 'just now';
+  if (s < 90) return Math.round(s) + ' s ago';
+  if (s < 5400) return Math.round(s / 60) + ' min ago';
+  return Math.round(s / 3600) + ' h ago';
+}
+function dur(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + m + 'm';
+}
+function num(v, d) { return v == null ? '–' : v.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}); }
+
+function makeView(m) {
+  const node = document.getElementById('tpl').content.firstElementChild.cloneNode(true);
+  node.imgName = 'image.jpg';
+  node.querySelectorAll('.toggle button').forEach(b => b.onclick = () => {
+    node.querySelectorAll('.toggle button').forEach(x => x.classList.toggle('on', x === b));
+    node.imgName = b.dataset.img; node.lastFrame = null;
+  });
+  $meters.appendChild(node);
+  loadHistory(m.name, node);
+  setInterval(() => loadHistory(m.name, node), 60000);
+  return node;
+}
+
+function render(m, v) {
+  el(v, 'title').textContent = m.title;
+  const r = m.reading;
+  pill(el(v, 'cam'), m.camera_online ? 'ok' : 'bad', m.camera_online ? 'Camera online' : 'Camera offline');
+  const age = m.value_age;
+  pill(el(v, 'read'), age == null ? 'bad' : age < 10 ? 'ok' : age < 120 ? 'warn' : 'bad',
+       age == null ? 'No reading yet' : (age < 10 ? 'Reading live' : 'Last reading ' + ago(age)));
+
+  if (m.last_frame && (m.last_frame !== v.lastFrame)) {
+    v.lastFrame = m.last_frame;
+    el(v, 'img').src = `api/${m.name}/${v.imgName}?t=${m.last_frame}`;
+    el(v, 'stamp').textContent = new Date(m.last_frame * 1000).toLocaleTimeString() + ' · ' + (m.last_status || '');
+  }
+
+  if (r) {
+    const [i, d] = r.value.toFixed(4).split('.');
+    el(v, 'value').innerHTML = `${Number(i).toLocaleString()}<span class="dec">,${d}</span><span class="unit">m³</span>`;
+    el(v, 'valuesub').textContent = `${num(r.value * 1000, 1)} litres · read ${ago(age)}`;
+    el(v, 'flow').innerHTML = `${num(r.flow_lpm, 1)} <small>L/min</small>`;
+    el(v, 'dials').innerHTML = r.dials.map((x, k) =>
+      `<div class="dial${r.dropped === k ? ' dropped' : ''}" title="${r.dropped === k ? 'not trusted in this frame' : ''}">
+        <div class="n">${m.dial_names[k]}</div><div class="v">${x == null ? '–' : x.toFixed(2)}</div></div>`).join('');
+    const digits = String(Math.floor(r.value)).padStart(r.drum_check.length, '0').slice(-r.drum_check.length);
+    el(v, 'drums').innerHTML = r.drum_check.map((c, k) =>
+      `<div class="drum ${c === true ? 'good' : c === false ? 'badd' : ''}">${digits[k]}</div>`).join('');
+    const learnt = r.drum_check.some(c => c !== null);
+    el(v, 'drumsub').textContent = r.drum_alarm ? 'Drums disagree with the tracked value — check and correct with "watercam set".'
+      : learnt ? `Dial agreement score ${r.score.toFixed(2)} (≤ 1 is good). Green drums match the tracked value.`
+      : `Dial agreement score ${r.score.toFixed(2)} (≤ 1 is good). Drum check still learning digit images.`;
+  }
+  el(v, 'today').innerHTML = m.today_l == null ? '–' : `${num(m.today_l, 0)} <small>L</small>`;
+  el(v, 'hour').innerHTML = m.last_hour_l == null ? '–' : `${num(m.last_hour_l, 1)} <small>L</small>`;
+
+  const s = m.stats;
+  const reasons = Object.entries(s.reasons).map(([k, n]) => `${k} (${n})`).join(', ') || '–';
+  el(v, 'stats').innerHTML = [
+    ['Running for', dur(s.uptime)],
+    ['Frames processed', s.frames.toLocaleString()],
+    ['Readable', `${s.ok.toLocaleString()}${s.success_rate == null ? '' : ` (${num(s.success_rate, 1)} %)`}`],
+    ['Rejected / unusable', `${s.rejected} / ${s.unusable}`],
+    ['Camera errors', s.fetch_errors],
+    ['Frame rate', `${num(s.fps, 2)} /s`],
+    ['Snapshot time', s.fetch_ms == null ? '–' : `${Math.round(s.fetch_ms)} ms`],
+    ['Last frame', ago(m.last_frame ? m.now - m.last_frame : null)],
+    ['Reject reasons', `<span class="muted">${reasons}</span>`],
+  ].map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+  el(v, 'err').textContent = m.last_error ? `Last error (${ago(m.last_error_age)}): ${m.last_error}` : '';
+}
+
+async function loadHistory(name, v) {
+  try {
+    const pts = await (await fetch(`api/${name}/history`)).json();
+    drawChart(el(v, 'chart'), pts);
+  } catch (e) { /* next try in a minute */ }
+}
+
+function drawChart(svg, pts) {
+  const now = Date.now() / 1000, H = 3600, start = Math.floor(now / H) * H - 23 * H;
+  const bars = Array(24).fill(0);
+  for (let k = 1; k < pts.length; k++) {
+    const [t, val] = pts[k], [t0, v0] = pts[k - 1];
+    if (t < start) continue;
+    const b = Math.floor((t - start) / H);
+    if (b >= 0 && b < 24) bars[b] += Math.max(0, (val - v0) * 1000);
+  }
+  const max = Math.max(1, ...bars), W = 600 / 24;
+  let out = '';
+  bars.forEach((b, k) => {
+    const h = b / max * 95;
+    out += `<rect x="${k * W + 2}" y="${100 - h}" width="${W - 4}" height="${h}" rx="2" fill="var(--accent)"><title>${new Date((start + k * H) * 1000).getHours()}:00 – ${num(b, 1)} L</title></rect>`;
+    if (k % 3 === 0) out += `<text class="axis" x="${k * W + 2}" y="114">${new Date((start + k * H) * 1000).getHours()}h</text>`;
+  });
+  out += `<text class="axis" x="598" y="10" text-anchor="end">max ${num(max, 0)} L</text>`;
+  svg.innerHTML = out;
+}
+
+async function poll() {
+  try {
+    const st = await (await fetch('api/status', {cache: 'no-store'})).json();
+    lastOk = Date.now();
+    const mq = document.getElementById('mqtt');
+    pill(mq, !st.mqtt.enabled ? '' : st.mqtt.connected ? 'ok' : 'bad',
+         !st.mqtt.enabled ? 'MQTT off' : st.mqtt.connected ? 'MQTT connected' : 'MQTT disconnected');
+    for (const m of st.meters) {
+      views[m.name] = views[m.name] || makeView(m);
+      render(m, views[m.name]);
+    }
+  } catch (e) { /* shown via the connection pill */ }
+  const c = document.getElementById('conn');
+  const fresh = Date.now() - lastOk < 5000;
+  pill(c, fresh ? 'ok' : 'bad', fresh ? 'Live' : 'Server unreachable');
+}
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

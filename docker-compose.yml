@@ -1,0 +1,15 @@
+# Example deployment. MQTT password goes into watercam.env:
+#   WATERCAM_MQTT_PASSWORD=...
+services:
+  watercam:
+    container_name: watercam
+    build: .
+    restart: unless-stopped
+    env_file: watercam.env
+    environment:
+      - TZ=Europe/Berlin
+    volumes:
+      - ./config:/config:ro
+      - ./data:/data
+    ports:
+      - "8080:8080"

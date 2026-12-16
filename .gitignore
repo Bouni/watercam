@@ -1,0 +1,24 @@
+# camera archive and old experiments stay local
+*.png
+!config/refs/*.png
+!docs/*.png
+*.jpg
+/2019/
+/2020/
+/2021/
+/templates/
+/cam.py
+/ocr.py
+/ocr2.py
+/retention.py
+/readings.csv
+/readings/
+/state/
+/refs/
+/meters.toml
+/meterreader.py
+/data/
+*.env
+__pycache__/
+*.egg-info/
+.venv/

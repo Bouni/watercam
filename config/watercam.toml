@@ -1,0 +1,37 @@
+# watercam configuration. Coordinates are pixels in the meter's reference
+# image (refs/<name>.png, rotated so the drums are horizontal).
+
+[web]
+port = 8080
+
+[mqtt]
+host = "mosquitto"
+port = 1883
+username = "watercam"
+# password: set WATERCAM_MQTT_PASSWORD in the environment
+base_topic = "watercam"
+discovery_prefix = "homeassistant"
+publish_interval = 5          # seconds between state messages per meter
+
+[meters.main]
+title = "Main water meter"
+# IP instead of watercam-main.local: the ESP32's mDNS answers are unreliable.
+# Reserve this address for the camera in the DHCP server.
+url = "http://192.168.88.61:8080/"
+reference = "refs/main.png"
+interval = 1.0          # seconds between frames
+initial_value = 472     # whole m³ on the drums when tracking starts
+max_flow = 5.0          # m³/h, Q4 of a Q3=4 meter
+
+# 5 drums: centre x of each, top/bottom y, half width
+drums = { x = [380, 440, 505, 569, 632], y = [198, 262], half_width = 27 }
+
+# analog dials, coarse -> fine. tolerance = how far (in dial units) a needle
+# may be off before the dial is distrusted; default 0.15. x0.001 is often
+# disturbed by an LED reflection.
+dials = [
+  { name = "x0.1",    center = [730, 383], radius = 55 },
+  { name = "x0.01",   center = [653, 523], radius = 55 },
+  { name = "x0.001",  center = [533, 567], radius = 55, tolerance = 0.45 },
+  { name = "x0.0001", center = [367, 513], radius = 55 },
+]
