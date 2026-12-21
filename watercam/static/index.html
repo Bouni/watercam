@@ -134,7 +134,9 @@ function dur(s) {
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + m + 'm';
 }
-function num(v, d) { return v == null ? '–' : v.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d}); }
+// fixed locale (1.234,5), independent of the browser language
+const LOCALE = 'de-DE';
+function num(v, d) { return v == null ? '–' : v.toLocaleString(LOCALE, {minimumFractionDigits: d, maximumFractionDigits: d}); }
 
 function makeView(m) {
   const node = document.getElementById('tpl').content.firstElementChild.cloneNode(true);
@@ -165,19 +167,19 @@ function render(m, v) {
 
   if (r) {
     const [i, d] = r.value.toFixed(4).split('.');
-    el(v, 'value').innerHTML = `${Number(i).toLocaleString()}<span class="dec">,${d}</span><span class="unit">m³</span>`;
+    el(v, 'value').innerHTML = `${Number(i).toLocaleString(LOCALE)}<span class="dec">,${d}</span><span class="unit">m³</span>`;
     el(v, 'valuesub').textContent = `${num(r.value * 1000, 1)} litres · read ${ago(age)}`;
     el(v, 'flow').innerHTML = `${num(r.flow_lpm, 1)} <small>L/min</small>`;
     el(v, 'dials').innerHTML = r.dials.map((x, k) =>
       `<div class="dial${r.dropped === k ? ' dropped' : ''}" title="${r.dropped === k ? 'not trusted in this frame' : ''}">
-        <div class="n">${m.dial_names[k]}</div><div class="v">${x == null ? '–' : x.toFixed(2)}</div></div>`).join('');
+        <div class="n">${m.dial_names[k]}</div><div class="v">${num(x, 2)}</div></div>`).join('');
     const digits = String(Math.floor(r.value)).padStart(r.drum_check.length, '0').slice(-r.drum_check.length);
     el(v, 'drums').innerHTML = r.drum_check.map((c, k) =>
       `<div class="drum ${c === true ? 'good' : c === false ? 'badd' : ''}">${digits[k]}</div>`).join('');
     const learnt = r.drum_check.some(c => c !== null);
     el(v, 'drumsub').textContent = r.drum_alarm ? 'Drums disagree with the tracked value — check and correct with "watercam set".'
-      : learnt ? `Dial agreement score ${r.score.toFixed(2)} (≤ 1 is good). Green drums match the tracked value.`
-      : `Dial agreement score ${r.score.toFixed(2)} (≤ 1 is good). Drum check still learning digit images.`;
+      : learnt ? `Dial agreement score ${num(r.score, 2)} (≤ 1 is good). Green drums match the tracked value.`
+      : `Dial agreement score ${num(r.score, 2)} (≤ 1 is good). Drum check still learning digit images.`;
   }
   el(v, 'today').innerHTML = m.today_l == null ? '–' : `${num(m.today_l, 0)} <small>L</small>`;
   el(v, 'hour').innerHTML = m.last_hour_l == null ? '–' : `${num(m.last_hour_l, 1)} <small>L</small>`;
@@ -186,8 +188,8 @@ function render(m, v) {
   const reasons = Object.entries(s.reasons).map(([k, n]) => `${k} (${n})`).join(', ') || '–';
   el(v, 'stats').innerHTML = [
     ['Running for', dur(s.uptime)],
-    ['Frames processed', s.frames.toLocaleString()],
-    ['Readable', `${s.ok.toLocaleString()}${s.success_rate == null ? '' : ` (${num(s.success_rate, 1)} %)`}`],
+    ['Frames processed', num(s.frames, 0)],
+    ['Readable', `${num(s.ok, 0)}${s.success_rate == null ? '' : ` (${num(s.success_rate, 1)} %)`}`],
     ['Rejected / unusable', `${s.rejected} / ${s.unusable}`],
     ['Camera errors', s.fetch_errors],
     ['Frame rate', `${num(s.fps, 2)} /s`],

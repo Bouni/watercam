@@ -27,12 +27,13 @@ max_flow = 5.0          # m³/h, Q4 of a Q3=4 meter
 # 5 drums: centre x of each, top/bottom y, half width
 drums = { x = [380, 440, 505, 569, 632], y = [198, 262], half_width = 27 }
 
-# analog dials, coarse -> fine. tolerance = how far (in dial units) a needle
+# analog dials, coarse -> fine. center = the pivot the needle turns around.
+# tolerance = how far (in dial units) a needle
 # may be off before the dial is distrusted; default 0.15. x0.001 is often
 # disturbed by an LED reflection.
 dials = [
-  { name = "x0.1",    center = [730, 383], radius = 55 },
-  { name = "x0.01",   center = [653, 523], radius = 55 },
-  { name = "x0.001",  center = [533, 567], radius = 55, tolerance = 0.45 },
-  { name = "x0.0001", center = [367, 513], radius = 55 },
+  { name = "x0.1",    center = [722, 386], radius = 55, tolerance = 0.3 },
+  { name = "x0.01",   center = [656, 518], radius = 55 },
+  { name = "x0.001",  center = [526, 578], radius = 55, tolerance = 0.45 },
+  { name = "x0.0001", center = [365, 519], radius = 55 },
 ]
