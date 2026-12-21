@@ -57,12 +57,17 @@ def _ipv4_url(url):
 
 
 def fetch(url, timeout=5):
+    return fetch_jpeg(url, timeout)[0]
+
+
+def fetch_jpeg(url, timeout=5):
+    """The decoded frame and the JPEG as sent by the camera."""
     with urllib.request.urlopen(_ipv4_url(url), timeout=timeout) as r:
         data = r.read()
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise IOError("no JPEG from camera")
-    return img
+    return img, data
 
 
 # --------------------------------------------------------------------------- #
@@ -288,6 +293,20 @@ class DrumTemplates:
             out.append(best == d or score[best] - score[d] < 0.05)
         return out
 
+    def pick(self, feats, numbers):
+        """Index of the one number (list of digits) the drums clearly show, or
+        None. Strict, as digits that were never seen cannot be ruled out."""
+        scores = [{k: float(np.max(np.array(v) @ f)) for k, v in self.t.items()} for f in feats]
+
+        def shows(digits):
+            for sc, d in zip(scores, digits):
+                if sc.get(d, 0) < DRUM_MIN or any(sc[d] - v < DRUM_MARGIN for k, v in sc.items() if k != d):
+                    return False
+            return True
+
+        hits = [i for i, digits in enumerate(numbers) if shows(digits)]
+        return hits[0] if len(hits) == 1 else None
+
 
 # --------------------------------------------------------------------------- #
 # Meter
@@ -310,6 +329,12 @@ GAP_FRAMES = 10
 # A fraction up to this many m³ behind the value before the gap is taken as a
 # correction of an earlier misread, not as almost a whole m³ forward.
 GAP_BACK = 0.08
+# If water may have run on for most of a m³ since the last accepted value
+# (`usual_flow` in the config, default max_flow), the dials alone cannot tell
+# how many whole m³ to add. The drums decide then, if every digit matches a
+# learnt one at least this well and better than any other digit by the margin.
+DRUM_MIN = 0.95
+DRUM_MARGIN = 0.03
 # The published value never goes down (Home Assistant treats the totals as
 # total_increasing). If the tracked value falls behind it, e.g. after an
 # earlier misread was corrected, the published value is held until the meter
@@ -358,6 +383,7 @@ class Meter:
             self.state["integer"] = int(integer)
             # a manual correction may go down: do not hold the old value
             self.state.pop("published", None)
+            self.state.pop("unsure", None)
             self.history = []
             self._save_state()
 
@@ -398,6 +424,33 @@ class Meter:
         self.rejects += 1
         self.reject_last = (now, frac)
         return True
+
+    def _digits(self, integer):
+        n = len(self.drums["x"])
+        return [int(c) for c in f"{integer:0{n}d}"[-n:]]
+
+    def _turns(self, frac, gap):
+        """Whole m³ to add when the value follows the dials after `gap` seconds
+        without an accepted frame: (best guess, lowest, highest possible)."""
+        dd = frac - self.state["fraction"]
+        short = short_wrap(dd)
+        most = self.cfg.get("usual_flow", self.cfg.get("max_flow", 5.0)) * gap / 3600
+        high = max(short, math.floor(most - dd))
+        # water only runs forward; a little behind is a corrected misread
+        return (short + 1 if high > short and dd + short < -GAP_BACK else short), short, high
+
+    def _settle(self, feats):
+        """Let the drums decide the whole m³ that a long gap left open."""
+        lo, hi = self.state["unsure"]
+        turns = range(lo, hi + 1)
+        i = self.templates.pick(feats, [self._digits(self.state["integer"] + t) for t in turns])
+        if i is None:
+            return
+        del self.state["unsure"]
+        if turns[i]:
+            self.state["integer"] += turns[i]
+            self.history = []  # says nothing about the flow
+        log.warning("%s: drums show %d whole m³ after the gap (%+d)", self.name, self.state["integer"], turns[i])
 
     def update(self, a, now):
         if a is None or any(v is None for v in a["dials"]):
@@ -441,14 +494,17 @@ class Meter:
                 frac, disagreement, dropped = cands[0]
                 agrees = self._vote(frac, now, max_flow)
                 dd = frac - self.state["fraction"]
-                wrap = short_wrap(dd)
-                if self.gap and dd + wrap < -GAP_BACK and dd % 1 <= max_flow * gap / 3600:
-                    wrap += 1  # water ran on while nothing was seen
+                wrap, low, high = self._turns(frac, gap)
                 change = dd + wrap
                 if not agrees or self.rejects < (GAP_FRAMES if self.gap else RESYNC_FRAMES):
                     return {"ok": False, "reason": f"implausible change {change * 1000:+.1f} L", **a}
                 log.warning("%s: re-synchronised after %.0fs without reading (%+.1f L)",
                             self.name, gap, change * 1000)
+                if high > low:
+                    lo, hi = self.state.get("unsure") or (0, 0)
+                    self.state["unsure"] = [lo + low - wrap, hi + high - wrap]
+                    log.warning("%s: whole m³ uncertain (%d to %d) until the drums are clear", self.name,
+                                *(self.state["integer"] + wrap + u for u in self.state["unsure"]))
                 resync = True
             else:
                 _, frac, disagreement, dropped, wrap, change = best
@@ -466,6 +522,8 @@ class Meter:
                 # the jump says nothing about the flow: start the flow window afresh
                 self.history = []
 
+        if self.state.get("unsure") and 0.2 < frac < 0.8:
+            self._settle(a["drum_feats"])
         integer = self.state["integer"]
         tracked = integer + frac
         published = self.state.get("published")
@@ -480,13 +538,15 @@ class Meter:
         self.state["published"] = value
         self._save_state()
 
-        n_drums = len(self.drums["x"])
-        digits = [int(c) for c in f"{integer:0{n_drums}d}"[-n_drums:]]
+        digits = self._digits(integer)
         # drums only show clean digits away from the roll-over
-        check = [None] * n_drums
+        check = [None] * len(digits)
         if 0.2 < frac < 0.8:
             check = self.templates.check(a["drum_feats"], digits)
-            self.templates.add(a["drum_feats"], digits, now)
+            # Learn only while the count is trusted. Otherwise a wrong count
+            # teaches wrong digits, and the drums then confirm it.
+            if False not in check and not self.state.get("unsure"):
+                self.templates.add(a["drum_feats"], digits, now)
         bad = [i for i, c in enumerate(check) if c is False]
         self.mismatch_run = self.mismatch_run + 1 if bad else 0
 
