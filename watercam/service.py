@@ -11,7 +11,8 @@ from datetime import datetime
 
 import cv2
 
-from .reader import Meter, annotate, fetch
+from .pictures import DailyPicture
+from .reader import Meter, annotate, fetch_jpeg
 
 log = logging.getLogger(__name__)
 
@@ -21,11 +22,12 @@ LOG_EVERY = 60  # s between history samples / CSV rows
 
 
 class MeterWorker(threading.Thread):
-    def __init__(self, name, cfg, config_dir, data_dir, on_update=None):
+    def __init__(self, name, cfg, config_dir, data_dir, on_update=None, pictures_dir=None):
         super().__init__(name=f"meter-{name}", daemon=True)
         self.meter = Meter(name, cfg, config_dir, data_dir)
         self.interval = float(cfg.get("interval", 1.0))
         self.data_dir = data_dir
+        self.pictures = DailyPicture(pictures_dir, name) if pictures_dir else None
         self.on_update = on_update or (lambda worker: None)
         self.lock = threading.Lock()
         self.started = time.time()
@@ -115,7 +117,7 @@ class MeterWorker(threading.Thread):
         m = self.meter
         t_fetch = time.time()
         try:
-            img = fetch(m.url)
+            img, jpeg = fetch_jpeg(m.url)
         except Exception as e:
             with self.lock:
                 self.frames["fetch_error"] += 1
@@ -125,6 +127,8 @@ class MeterWorker(threading.Thread):
         now = time.time()
         a = m.analyse(img)
         res = m.update(a, now)
+        if self.pictures and m.state:
+            self.pictures.offer(jpeg, res, m.state, now)
         ok, raw = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
         ann = None
         if res is not None:

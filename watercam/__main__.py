@@ -7,6 +7,7 @@
 
 Config: $WATERCAM_CONFIG (default /config/watercam.toml)
 Data:   $WATERCAM_DATA   (default /data)
+Pictures: $WATERCAM_PICTURES, one per day and meter (default: none are kept)
 MQTT password may come from $WATERCAM_MQTT_PASSWORD.
 """
 
@@ -39,6 +40,10 @@ def cmd_serve(args, cfg):
     from .mqtt import MqttBridge
     from .service import MeterWorker
 
+    # One frame per second and meter: spreading that over all cores costs far
+    # more CPU than it saves time (OpenBLAS: OPENBLAS_NUM_THREADS in the environment).
+    cv2.setNumThreads(1)
+
     config_dir = os.path.dirname(os.path.abspath(args.config))
     bridge = None
     workers = []
@@ -48,7 +53,8 @@ def cmd_serve(args, cfg):
             bridge.publish(worker)
 
     for name, mcfg in cfg["meters"].items():
-        workers.append(MeterWorker(name, mcfg, config_dir, args.data, on_update))
+        workers.append(MeterWorker(name, mcfg, config_dir, args.data, on_update,
+                                   os.environ.get("WATERCAM_PICTURES")))
     if cfg["mqtt"].get("enabled", True) and cfg["mqtt"].get("host"):
         bridge = MqttBridge(cfg["mqtt"], workers)
         bridge.start()

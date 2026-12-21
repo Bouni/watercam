@@ -12,8 +12,8 @@ Home Assistant via MQTT discovery.
    the ESPHome `esp32_camera_web_server` snapshot endpoint.
 2. **Registration** – the frame is matched against a reference image of the
    meter (SIFT + similarity transform), so a bumped camera does not matter.
-3. **Dials** – each red needle is found by colour; its direction comes from the
-   wedge shape (the narrow end is the tip). The dials are combined fine → coarse
+3. **Dials** – the known needle shape is turned around each dial's pivot to the
+   angle that matches the red in the image best. The dials are combined fine → coarse
    so each one agrees with the next finer one. This gives the fraction of a m³
    to 0.1 litre.
 4. **Glare** – a needle under an LED reflection disagrees with its neighbours;
@@ -22,7 +22,9 @@ Home Assistant via MQTT discovery.
    candidates too and the one matching the current flow wins.
 5. **Plausibility** – the value may not run backwards and not rise faster than
    `max_flow`. Single bad frames are dropped; if the dials keep agreeing on a
-   different value for 30 frames the reader follows them.
+   different value for 30 frames the reader follows them. After a gap in which
+   more than half a m³ may have passed, the change is counted forward. The
+   published value never goes down: it is held until the meter catches up.
 6. **Whole m³** – counted from the dial fraction wrapping 0.999 → 0.000,
    starting at `initial_value`. State survives restarts (`/data/<meter>.json`).
 7. **Drum check** – while the meter runs, each drum's image is stored as a
@@ -70,7 +72,7 @@ inside it (the reference image) are relative to the config file.
 
 ```sh
 docker exec watercam python -m watercam once main --debug /data/debug.jpg  # one reading
-docker exec watercam python -m watercam set main 473                       # fix whole m³, then restart
+docker compose stop watercam && docker compose run --rm watercam set main 473 && docker compose up -d watercam  # fix whole m³
 python -m watercam setup main --rotate -30.5    # grab a new reference image (drums horizontal)
 ```
 
@@ -80,9 +82,20 @@ python -m watercam setup main --rotate -30.5    # grab a new reference image (dr
    needles are visible. Avoid reflections on the dials.
 2. `python -m watercam setup <name> --rotate <deg>` stores a reference image,
    rotated so the drums are horizontal.
-3. Enter drum positions and dial centres (pixels in the reference image),
+3. Enter drum positions and dial centres (pixels in the reference image; the
+   pivot of the needle, within about 2 % of the radius),
    `initial_value` (whole m³ on the drums) and `max_flow` in the config.
+   Optionally set `usual_flow` (m³/h, highest flow seen in practice): it limits how
+   many whole m³ may have passed in a long gap before the drums decide.
 4. Run `once --debug` and check the annotated image.
+
+## Daily pictures
+
+Set `WATERCAM_PICTURES=/pictures` and mount a directory there to keep one
+original picture per day and meter as training data, with the reading in
+`<meter>/labels.csv`. It is the first frame of the day that is read without
+doubt with the drums at rest, or from 22:00 on any frame. Up to 5 frames per
+day that could not be read are kept in `<meter>/rejected/`.
 
 ## ESPHome
 
