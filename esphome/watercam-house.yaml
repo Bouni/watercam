@@ -42,6 +42,9 @@ psram:
 logger:
 
 api:
+  # No API client is connected permanently (not added to Home Assistant);
+  # the default would reboot the camera every 15 min.
+  reboot_timeout: 0s
   encryption:
     key: !secret api_encryption_key
 

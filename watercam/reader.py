@@ -3,8 +3,8 @@
 Per frame:
   * the frame is registered against the meter's reference image (SIFT,
     similarity transform), so small camera bumps do not matter,
-  * the red needle of every analog dial is located by colour; its direction
-    is taken from the wedge shape (the narrow end is the tip),
+  * the red needle of every analog dial is found by turning its known shape
+    to the angle that matches the image best,
   * the dials are combined coarse <- fine so they agree with each other, which
     gives the fraction of a m³ to 0.1 litre,
   * whole m³ are tracked: every time the fraction wraps 0.99 -> 0.00 the count
@@ -98,41 +98,79 @@ class Aligner:
 # --------------------------------------------------------------------------- #
 # Dials
 # --------------------------------------------------------------------------- #
-def needle_value(roi):
-    """Needle position 0..10 (0 = up, clockwise), pixel count and centre of the
-    needle in ROI coordinates; (None, area, None) if no needle is found."""
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    m = (((h < 20) | (h > 170)) & (s > 130) & (v > 35)).astype(np.uint8)
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    n, lab, st, _ = cv2.connectedComponentsWithStats(m)
-    if n < 2:
-        return None, 0, None
-    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
-    area = int(st[k, cv2.CC_STAT_AREA])
-    if area < 150:
-        return None, area, None
-    ys, xs = np.nonzero(lab == k)
-    P = np.stack([xs, ys], 1).astype(float)
-    centre = P.mean(0)
-    P -= centre
-    _, vec = np.linalg.eigh(np.cov(P.T))
-    axis, side = vec[:, 1], vec[:, 0]
-    t, w = P @ axis, np.abs(P @ side)
-    # The tip is the end that reaches farther from the pivot (the ROI centre).
-    # This holds even when a reflection washes out the tail and the visible
-    # part loses its wedge shape. Only if both ends reach about equally far
-    # fall back to the shape: the tip is the narrow end of the wedge.
-    r = roi.shape[0] / 2
-    tp = (P + centre - (r, r)) @ axis  # along the axis, measured from the pivot
-    fwd, back = np.percentile(tp, 98), -np.percentile(tp, 2)
-    if abs(fwd - back) > 0.15 * r:
-        if back > fwd:
-            axis = -axis
-    elif w[t < np.percentile(t, 20)].mean() < w[t > np.percentile(t, 80)].mean():
-        axis = -axis
-    ang = math.degrees(math.atan2(axis[0], -axis[1])) % 360
-    return ang / 36.0, area, (float(centre[0]), float(centre[1]))
+# The needle is a wedge with a flat tail, the same on every dial. Its outline
+# (y, half width) in percent of the dial radius, tip up, pivot at 0/0:
+NEEDLE = [(-96, 1.5), (-80, 9), (-60, 19), (-40, 28), (-20, 33), (0, 35), (20, 34), (33, 31)]
+NEEDLE_R = 40  # px per dial radius in the images that are compared
+NEEDLE_HALF = 52  # half the size of the needle templates
+NEEDLE_SHIFT = 1  # px the pivot may be off the configured centre
+NEEDLE_MIN_SCORE = 0.55
+GLARE = 200  # pixels with all channels above this are ignored
+
+
+def _needle_templates():
+    """Needle at 0..359 degrees, one per column, and the pixels they cover."""
+    ss, n = 4, 2 * NEEDLE_HALF  # ss = supersampling
+    yy, xx = np.mgrid[:n, :n] - NEEDLE_HALF + 0.5
+    idx = np.nonzero((np.hypot(xx, yy) < NEEDLE_R * 1.08).ravel())[0]
+    outline = np.array([(w, y) for y, w in NEEDLE] + [(-w, y) for y, w in NEEDLE[::-1]]) * NEEDLE_R / 100
+    cols = []
+    for deg in range(360):
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        q = outline @ np.array([[c, s], [-s, c]])
+        im = np.zeros((n * ss, n * ss), np.uint8)
+        cv2.fillPoly(im, [np.round((q + NEEDLE_HALF) * ss).astype(np.int32)], 255)
+        im = cv2.resize(im, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        cols.append(cv2.GaussianBlur(im, (0, 0), 1).ravel()[idx])
+    return np.stack(cols, 1), idx
+
+
+_templates, _needle_px = _needle_templates()
+_templates_sq = _templates ** 2
+
+
+def needle_value(img, centre, radius):
+    """Needle position 0..10 (0 = up, clockwise), match score and pivot of the
+    needle of one dial; (None, score, None) if no needle is found.
+
+    The known needle shape is turned around the pivot to the angle where it
+    matches the redness of the image best (normalised correlation, pixels in
+    glare left out). The whole needle counts, so shade, weak colours or a
+    reflection on part of it cost score but hardly turn the result. `centre`
+    must be the pivot: a few percent of the radius off and a needle that is
+    partly hidden may be read the wrong way round."""
+    s = radius / NEEDLE_R
+    n, m = 2 * NEEDLE_HALF, NEEDLE_SHIFT
+    h = NEEDLE_HALF + m
+    M = np.array([[s, 0, centre[0] - (h - 0.5) * s], [0, s, centre[1] - (h - 0.5) * s]], np.float32)
+    roi = cv2.warpAffine(img, M, (2 * h, 2 * h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    b, g, r = (x.astype(np.float32) for x in cv2.split(cv2.GaussianBlur(roi, (3, 3), 0)))
+    red = (r - np.maximum(g, b)) / (r + g + b + 30)
+    glare = cv2.dilate((roi.min(2) > GLARE).astype(np.uint8), np.ones((5, 5), np.uint8))
+    shifts = [(x, y) for x in range(-m, m + 1) for y in range(-m, m + 1)]
+
+    def rows(a):
+        return np.stack([a[m + y:m + y + n, m + x:m + x + n].ravel()[_needle_px] for x, y in shifts])
+
+    f, w = rows(red), rows(1 - glare.astype(np.float32))
+    total = w.sum(1, keepdims=True)
+    if total.min() < 0.5 * len(_needle_px):
+        return None, 0.0, None
+    wf = w * f
+    f_mean = wf.sum(1, keepdims=True) / total
+    f_var = (wf * f).sum(1, keepdims=True) / total - f_mean ** 2
+    t_mean = w @ _templates / total
+    t_var = w @ _templates_sq / total - t_mean ** 2
+    score = (wf @ _templates / total - f_mean * t_mean) / np.sqrt(np.maximum(f_var * t_var, 1e-12))
+    i, k = np.unravel_index(score.argmax(), score.shape)
+    best = float(score[i, k])
+    if best < NEEDLE_MIN_SCORE:
+        return None, best, None
+    lo, hi = score[i, (k - 2) % 360], score[i, (k + 2) % 360]  # parabola through the peak
+    bend = lo - 2 * best + hi
+    deg = k + (float((lo - hi) / bend) if bend < 0 else 0.0)
+    pivot = (centre[0] + shifts[i][0] * s, centre[1] + shifts[i][1] * s)
+    return deg % 360 / 36, best, pivot
 
 
 def _combine(vals, tol):
@@ -259,16 +297,28 @@ class DrumTemplates:
 # of unreadable frames widen the window until a dial misread by one digit
 # (+10 L on x0.01) looks plausible. Larger jumps go through the re-sync.
 MAX_GAP = 5.0
-# Rejected frames in a row, all agreeing within RESYNC_AGREE m³, before the
-# tracked value follows the dials anyway.
+# Rejected frames that must agree with each other before the tracked value
+# follows the dials anyway. They agree if each continues the one before: not
+# backwards by more than RESYNC_AGREE m³ and not faster than max_flow. Single
+# misreads in between are outvoted.
 RESYNC_FRAMES = 30
 RESYNC_AGREE = 0.001
+# After a gap without usable frames in which more than half a m³ may have
+# passed, the fraction alone does not tell the direction. Water only runs
+# forward, so the change is counted forward, once this many frames agree.
+GAP_FRAMES = 10
+# A fraction up to this many m³ behind the value before the gap is taken as a
+# correction of an earlier misread, not as almost a whole m³ forward.
+GAP_BACK = 0.08
 # The published value never goes down (Home Assistant treats the totals as
 # total_increasing). If the tracked value falls behind it, e.g. after an
 # earlier misread was corrected, the published value is held until the meter
-# catches up, unless it is more than this far behind (then something else is
-# wrong and the tracked value is published as is).
-MAX_HOLD = 0.15
+# catches up. Only a manual `set` lowers it.
+
+
+def short_wrap(dd):
+    """Whole m³ to add to a fraction difference for the shortest way round."""
+    return 1 if dd < -0.5 else -1 if dd > 0.5 else 0
 
 
 class Meter:
@@ -292,8 +342,11 @@ class Meter:
                 self.state = json.load(fh)
         self.templates = DrumTemplates(os.path.join(data_dir, f"{name}_drums.npz"))
         self.history = []  # (time, value) for flow rate
-        self.rejects = 0
-        self.reject_frac = None  # fraction the rejected frames agree on
+        self.rejects = 0  # rejected frames that agree, minus the outliers
+        self.reject_last = None  # (time, fraction) of the last that agreed
+        self.seen = self.state["time"] if self.state else None  # last usable frame
+        self.gap = 0.0  # s without usable frames, until a value is accepted again
+        self.holding = False
         self.flow_lpm = 0.0
         self.mismatch_run = 0
 
@@ -318,22 +371,34 @@ class Meter:
         warped, inliers = self.aligner.align(img)
         if warped is None:
             return None
-        vals, areas, centres = [], [], []
+        vals, scores, centres = [], [], []
         for d in self.dials:
-            cx, cy = d["center"]
-            r = d["radius"]
-            v, a, c = needle_value(warped[cy - r:cy + r, cx - r:cx + r])
+            v, score, pivot = needle_value(warped, d["center"], d["radius"])
             vals.append(v)
-            areas.append(a)
-            centres.append(None if c is None else (cx - r + c[0], cy - r + c[1]))
+            scores.append(score)
+            centres.append(pivot)
         cells = []
         x_list, (y0, y1), hw = self.drums["x"], self.drums["y"], self.drums["half_width"]
         for x in x_list:
             cells.append(warped[y0:y1, x - hw:x + hw])
-        return {"warped": warped, "inliers": inliers, "dials": vals, "areas": areas, "needles": centres,
+        return {"warped": warped, "inliers": inliers, "dials": vals, "scores": scores, "needles": centres,
                 "drum_feats": [drum_features(c) for c in cells]}
 
     # -- value tracking ---------------------------------------------------- #
+    def _vote(self, frac, now, max_flow):
+        """Count a rejected frame; True if it continues the previous ones."""
+        if self.reject_last is not None:
+            t, last = self.reject_last
+            step = (frac - last + 0.5) % 1 - 0.5
+            if not -RESYNC_AGREE <= step <= max_flow * (now - t) / 3600 + RESYNC_AGREE:
+                self.rejects -= 1
+                if self.rejects > 0:
+                    return False
+                self.rejects = 0
+        self.rejects += 1
+        self.reject_last = (now, frac)
+        return True
+
     def update(self, a, now):
         if a is None or any(v is None for v in a["dials"]):
             return None
@@ -350,6 +415,12 @@ class Meter:
         else:
             gap = now - self.state["time"]
             max_flow = self.cfg.get("max_flow", 5.0)
+            # Frames that are read but rejected still show which way the dials
+            # turn; only a time without any usable frame hides it.
+            unseen = now - (self.seen if self.seen is not None else self.state["time"])
+            self.seen = now
+            if max_flow * unseen / 3600 >= 0.5:
+                self.gap, self.rejects, self.reject_last = gap, 0, None
             max_change = max_flow * min(gap, MAX_GAP) / 3600
             # litres expected from the current flow, to choose between candidates
             expected = max(0.0, self.flow_lpm) / 60 * gap / 1000
@@ -364,28 +435,20 @@ class Meter:
                 if best is None or cost < best[0]:
                     best = (cost, frac_c, score_c, dropped_c, wrap_c, change_c)
             resync = False
-            if best is None and max_flow * gap / 3600 < 0.5:
+            if best is None:
                 # one bad frame must not move the value; but if the dials keep
                 # agreeing on a different value, follow them
                 frac, disagreement, dropped = cands[0]
-                same = self.reject_frac is not None and abs(
-                    (frac - self.reject_frac + 0.5) % 1 - 0.5) <= RESYNC_AGREE
-                self.rejects = self.rejects + 1 if same else 1
-                self.reject_frac = frac
+                agrees = self._vote(frac, now, max_flow)
                 dd = frac - self.state["fraction"]
-                change = dd + (1 if dd < -0.5 else -1 if dd > 0.5 else 0)
-                if self.rejects < RESYNC_FRAMES:
+                wrap = short_wrap(dd)
+                if self.gap and dd + wrap < -GAP_BACK and dd % 1 <= max_flow * gap / 3600:
+                    wrap += 1  # water ran on while nothing was seen
+                change = dd + wrap
+                if not agrees or self.rejects < (GAP_FRAMES if self.gap else RESYNC_FRAMES):
                     return {"ok": False, "reason": f"implausible change {change * 1000:+.1f} L", **a}
-                log.warning("%s: re-synchronised fraction after %d rejected frames (%+.1f L)",
-                            self.name, self.rejects, change * 1000)
-                wrap = 1 if dd < -0.5 else -1 if dd > 0.5 else 0
-                resync = True
-            elif best is None:
-                log.warning("%s: %.0fs without reading, whole m³ may be off (drum check will tell)",
-                            self.name, gap)
-                frac, disagreement, dropped = cands[0]
-                dd = frac - self.state["fraction"]
-                wrap = 1 if dd < -0.5 else -1 if dd > 0.5 else 0
+                log.warning("%s: re-synchronised after %.0fs without reading (%+.1f L)",
+                            self.name, gap, change * 1000)
                 resync = True
             else:
                 _, frac, disagreement, dropped, wrap, change = best
@@ -394,7 +457,8 @@ class Meter:
                     # tiny negative changes are needle jitter: keep the old value
                     frac, wrap = self.state["fraction"], 0
             self.rejects = 0
-            self.reject_frac = None
+            self.reject_last = None
+            self.gap = 0.0
             self.state["integer"] += wrap
             self.state["fraction"] = frac
             self.state["time"] = now
@@ -405,14 +469,14 @@ class Meter:
         integer = self.state["integer"]
         tracked = integer + frac
         published = self.state.get("published")
-        value = tracked
-        if published is not None and tracked < published:
-            if published - tracked <= MAX_HOLD:
-                value = published
-            else:
-                log.warning("%s: tracked value %.4f is %.0f L behind the published %.4f, publishing it anyway",
-                            self.name, tracked, (published - tracked) * 1000, published)
-                self.history = []
+        value = tracked if published is None else max(tracked, published)
+        if value - tracked > 0.15:
+            if not self.holding:
+                log.warning("%s: tracked value %.4f is %.0f L behind the published %.4f, holding that",
+                            self.name, tracked, (value - tracked) * 1000, value)
+            self.holding = True
+        else:
+            self.holding = False
         self.state["published"] = value
         self._save_state()
 
