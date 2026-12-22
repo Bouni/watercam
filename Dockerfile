@@ -9,7 +9,10 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY watercam ./watercam
-RUN pip install . && useradd --uid 1000 --create-home watercam
+# Debian security fixes; pip (with its vendored urllib3, setuptools, ...) is removed after the install
+RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
+ && pip install . && pip uninstall -y pip \
+ && useradd --uid 1000 --create-home watercam
 
 USER watercam
 VOLUME ["/config", "/data"]
