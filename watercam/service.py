@@ -132,7 +132,8 @@ class MeterWorker(threading.Thread):
         ok, raw = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
         ann = None
         if res is not None:
-            ann_img = annotate(m, res) if res.get("ok") else res["warped"]
+            # rejected readings too: annotate() shows the reason instead of the value
+            ann_img = annotate(m, res)
             _, ann = cv2.imencode(".jpg", ann_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
         with self.lock:

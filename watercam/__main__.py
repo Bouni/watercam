@@ -85,7 +85,7 @@ def cmd_once(args, cfg):
     else:
         print(f"{res['value']:.4f} m³  dials {' '.join(f'{v:.2f}' for v in res['dials'])}")
     if args.debug and res is not None:
-        cv2.imwrite(args.debug, annotate(m, res) if res.get("ok") else res["warped"])
+        cv2.imwrite(args.debug, annotate(m, res))
 
 
 def cmd_setup(args, cfg):
