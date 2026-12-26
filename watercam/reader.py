@@ -293,6 +293,20 @@ class DrumTemplates:
             out.append(best == d or score[best] - score[d] < 0.05)
         return out
 
+    def read(self, feats):
+        """The digits the drums clearly show, or None: every drum must match one
+        learnt digit at least DRUM_MIN and better than any other by DRUM_MARGIN."""
+        if len(self.t) < 2:
+            return None
+        out = []
+        for f in feats:
+            sc = {k: float(np.max(np.array(v) @ f)) for k, v in self.t.items()}
+            best = max(sc, key=sc.get)
+            if sc[best] < DRUM_MIN or any(sc[best] - v < DRUM_MARGIN for k, v in sc.items() if k != best):
+                return None
+            out.append(best)
+        return out
+
     def pick(self, feats, numbers):
         """Index of the one number (list of digits) the drums clearly show, or
         None. Strict, as digits that were never seen cannot be ruled out."""
@@ -339,6 +353,11 @@ GAP_BACK = 0.08
 # learnt one at least this well and better than any other digit by the margin.
 DRUM_MIN = 0.95
 DRUM_MARGIN = 0.03
+# If the drums clearly show one number (every digit as above) for this many
+# frames in a row while at rest, and it is not the tracked whole m³, the drums
+# win: a count that went wrong (missed or doubled wraps, a gap) is corrected.
+# Per meter: `drum_frames`, 0 = off.
+DRUM_FRAMES = 10
 # The published value never goes down (Home Assistant treats the totals as
 # total_increasing). If the tracked value falls behind it, e.g. after an
 # earlier misread was corrected, the published value is held until the meter
@@ -378,6 +397,7 @@ class Meter:
         self.holding = False
         self.flow_lpm = 0.0
         self.mismatch_run = 0
+        self.drum_run = (None, 0)  # (digits the drums clearly showed, frames in a row)
 
     def set_integer(self, integer):
         """Correct the tracked whole m³ (e.g. after an outage)."""
@@ -457,6 +477,29 @@ class Meter:
             self.history = []  # says nothing about the flow
         log.warning("%s: drums show %d whole m³ after the gap (%+d)", self.name, self.state["integer"], turns[i])
 
+    def _follow_drums(self, feats):
+        """Set the whole m³ to what the drums show once they have shown it
+        clearly for `drum_frames` frames in a row."""
+        need = self.cfg.get("drum_frames", DRUM_FRAMES)
+        shown = self.templates.read(feats) if need else None
+        if shown is None:
+            self.drum_run = (None, 0)
+            return
+        last, run = self.drum_run
+        run = run + 1 if shown == last else 1
+        self.drum_run = (shown, run)
+        integer = self.state["integer"]
+        if shown == self._digits(integer) or run < need:
+            return
+        span = 10 ** len(shown)
+        new = integer - integer % span + int("".join(map(str, shown)))
+        log.warning("%s: drums show %d for %d frames, not the tracked %d: following them (%+d m³)",
+                    self.name, new, run, integer, new - integer)
+        self.state["integer"] = new
+        self.state.pop("unsure", None)
+        self.history = []  # the jump says nothing about the flow
+        self.drum_run = (None, 0)
+
     def update(self, a, now):
         if a is None or any(v is None for v in a["dials"]):
             return None
@@ -530,6 +573,8 @@ class Meter:
 
         if self.state.get("unsure") and 0.2 < frac < 0.8:
             self._settle(a["drum_feats"])
+        if 0.2 < frac < 0.8:
+            self._follow_drums(a["drum_feats"])
         integer = self.state["integer"]
         tracked = integer + frac
         published = self.state.get("published")

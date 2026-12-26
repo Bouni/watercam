@@ -74,6 +74,7 @@ class Tracking(unittest.TestCase):
     def test_wrong_count_is_not_learnt(self):
         self.run_for(4 * 3600)
         n = {k: len(v) for k, v in self.m.templates.t.items()}
+        self.m.cfg["drum_frames"] = 0  # drums only check, do not correct
         self.m.state["integer"] -= 3
         r = None
         while not 0.4 < self.true % 1 < 0.6:
@@ -84,6 +85,30 @@ class Tracking(unittest.TestCase):
         for k, v in self.m.templates.t.items():
             for f in v:
                 self.assertGreater(float(f @ BASE[k]), 0.99)
+
+    def test_wrong_count_is_corrected_by_the_drums(self):
+        self.run_for(4 * 3600)  # all digits seen
+        n = {k: len(v) for k, v in self.m.templates.t.items()}
+        for off in (-40, 3):
+            self.m.state["integer"] += off
+            while not 0.3 < self.true % 1 < 0.6:
+                self.run_for(10)
+            r = self.run_for(120, flow=0)
+            with self.subTest(off=off):
+                self.assert_right()
+                self.assertFalse(r["drum_alarm"])
+        for k, v in self.m.templates.t.items():
+            for f in v:
+                self.assertGreater(float(f @ BASE[k]), 0.99)
+
+    def test_unclear_drums_do_not_correct(self):
+        self.run_for(4 * 3600)
+        self.m.templates.t = {k: v for k, v in self.m.templates.t.items() if k != int(str(int(self.true))[-1])}
+        self.m.state["integer"] -= 2
+        while not 0.3 < self.true % 1 < 0.6:
+            self.run_for(10)
+        self.run_for(120, flow=0)
+        self.assertAlmostEqual(self.m.state["integer"] + self.m.state["fraction"], self.true - 2, delta=0.01)
 
 
 if __name__ == "__main__":
