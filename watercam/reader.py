@@ -322,6 +322,10 @@ MAX_GAP = 5.0
 # misreads in between are outvoted.
 RESYNC_FRAMES = 30
 RESYNC_AGREE = 0.001
+# Needle jitter (m³) a frame may differ from the tracked value without being
+# rejected. Both this and RESYNC_AGREE suit four dials down to x0.0001; a meter
+# read from fewer, coarser dials sets `jitter` and `resync_agree` in its config.
+JITTER = 0.0005
 # After a gap without usable frames in which more than half a m³ may have
 # passed, the fraction alone does not tell the direction. Water only runs
 # forward, so the change is counted forward, once this many frames agree.
@@ -416,7 +420,8 @@ class Meter:
         if self.reject_last is not None:
             t, last = self.reject_last
             step = (frac - last + 0.5) % 1 - 0.5
-            if not -RESYNC_AGREE <= step <= max_flow * (now - t) / 3600 + RESYNC_AGREE:
+            agree = self.cfg.get("resync_agree", RESYNC_AGREE)
+            if not -agree <= step <= max_flow * (now - t) / 3600 + agree:
                 self.rejects -= 1
                 if self.rejects > 0:
                     return False
@@ -475,6 +480,7 @@ class Meter:
             if max_flow * unseen / 3600 >= 0.5:
                 self.gap, self.rejects, self.reject_last = gap, 0, None
             max_change = max_flow * min(gap, MAX_GAP) / 3600
+            jitter = self.cfg.get("jitter", JITTER)
             # litres expected from the current flow, to choose between candidates
             expected = max(0.0, self.flow_lpm) / 60 * gap / 1000
             best = None
@@ -482,7 +488,7 @@ class Meter:
                 dd = frac_c - self.state["fraction"]
                 wrap_c = 1 if dd < -0.5 else -1 if dd > 0.5 else 0
                 change_c = dd + wrap_c
-                if not -0.0005 <= change_c <= max_change + 0.0005:
+                if not -jitter <= change_c <= max_change + jitter:
                     continue
                 cost = score_c + 0.5 * abs(change_c - expected) * 1000  # 0.5 per litre off
                 if best is None or cost < best[0]:
